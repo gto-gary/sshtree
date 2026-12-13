@@ -18,6 +18,8 @@ the `sshtui` tags up to `v0.6.0`.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12.13
+
 ### Added
 
 - `SSHTREE_BACKUP_DIR` environment variable to save config backups to a
