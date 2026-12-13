@@ -28,7 +28,9 @@ your file (comments, spacing, quirky formatting) untouched.
   rewritten.
 - **Automatic backup** — snapshots `~/.ssh/config` before the first write
   in any run, saved to `$XDG_CONFIG_HOME/sshtree/backups/` (defaults to
-  `~/.config/sshtree/backups/`).
+  `~/.config/sshtree/backups/`), or to a folder of your choice via
+  `SSHTREE_BACKUP_DIR` (see [Backing up to another
+  folder](#backing-up-to-another-folder)).
 - **Mouse support** — click a row to select it, double-click a host to
   connect, click a group to expand/collapse, scroll to move the list.
 - **Single static binary** — no runtime dependencies.
@@ -210,6 +212,31 @@ bypass it if you need the plain installed command directly.
 | `$XDG_CONFIG_HOME/sshtree/history.json` | `{alias: {count, last_used}}` (defaults to `~/.config/sshtree/history.json`). |
 | `$XDG_CONFIG_HOME/sshtree/backups/config-<timestamp>` | Snapshot of `~/.ssh/config` taken before the first write each run (defaults to `~/.config/sshtree/backups/`). See [Automatic backup](#features). |
 | `~/Documents/sshtree/<alias>-<timestamp>.log` | Recorded session logs (from `R`). See [Recording a session](#recording-a-session). |
+
+### Backing up to another folder
+
+Set `SSHTREE_BACKUP_DIR` to save backups somewhere else, such as a
+cloud-synced folder (Google Drive, OneDrive, Dropbox, iCloud Drive) or a
+network share. For example, Google Drive on macOS:
+
+1. Create the folder once (in Finder, or with `mkdir`):
+
+   ```sh
+   mkdir "$HOME/Library/CloudStorage/GoogleDrive-you@gmail.com/My Drive/sshtree-backups"
+   ```
+
+2. Point sshtree at it in `~/.zshrc`:
+
+   ```sh
+   export SSHTREE_BACKUP_DIR="$HOME/Library/CloudStorage/GoogleDrive-you@gmail.com/My Drive/sshtree-backups"
+   ```
+
+sshtree never creates this folder itself. If it's missing when a backup
+is due (the sync app isn't running, the share isn't mounted, or you
+haven't created it yet), the backup goes to the default location instead
+and a warning is shown. Your edit is still saved. Creating it
+automatically would risk putting backups on your local disk where the
+synced folder or share should be.
 
 ## Known limitations
 

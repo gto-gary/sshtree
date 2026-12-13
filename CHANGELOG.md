@@ -18,6 +18,20 @@ the `sshtui` tags up to `v0.6.0`.
 
 ## [Unreleased]
 
+### Added
+
+- `SSHTREE_BACKUP_DIR` environment variable to save config backups to a
+  folder of your choice (e.g. a Google Drive, OneDrive, or Dropbox folder,
+  or a network share). The folder must already exist; sshtree never
+  creates it. If it's unavailable, the backup falls back to the default
+  location with a warning instead of blocking the save.
+
+### Fixed
+
+- A save that failed (e.g. the backup couldn't be written) no longer
+  leaves the edit half-applied in memory, hidden from the host list but
+  written out by the next successful save. The edit is now rolled back.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added

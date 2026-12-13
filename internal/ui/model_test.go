@@ -412,6 +412,7 @@ func TestDeleteHostRequiresConfirm(t *testing.T) {
 func TestSaveConfigCreatesBackupOnFirstWriteOnly(t *testing.T) {
 	xdgHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdgHome)
+	t.Setenv("SSHTREE_BACKUP_DIR", "")
 
 	configPath := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(configPath, []byte("Host web\n  HostName web.example.com\n"), 0o644); err != nil {
@@ -447,6 +448,153 @@ func TestSaveConfigCreatesBackupOnFirstWriteOnly(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "web.example.com") {
 		t.Errorf("backup should hold the ORIGINAL pre-edit content, got:\n%s", data)
+	}
+}
+
+// newModelWithConfigFile writes a one-host config to a temp file and
+// returns a Model editing it, plus the file's path.
+func newModelWithConfigFile(t *testing.T) (*Model, string) {
+	t.Helper()
+	configPath := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(configPath, []byte("Host web\n  HostName web.example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Parse(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(cfg, configPath), configPath
+}
+
+// editHostname edits web's hostname through the form and saves.
+func editHostname(t *testing.T, m *Model, hostname string) *Model {
+	t.Helper()
+	m.cursor = rowIndexForAlias(m, "web")
+	m = update(t, m, "e")
+	m.hostEdit.hostname.SetValue(hostname)
+	return commitKey(t, m, "ctrl+s")
+}
+
+func countEntries(t *testing.T, dir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("reading %s: %v", dir, err)
+	}
+	return len(entries)
+}
+
+func TestBackupGoesToCustomDirWhenSet(t *testing.T) {
+	xdgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgHome)
+	custom := t.TempDir() // already exists, as the user is expected to create it
+	t.Setenv("SSHTREE_BACKUP_DIR", custom)
+
+	m, _ := newModelWithConfigFile(t)
+	m = editHostname(t, m, "a.example.com")
+
+	if n := countEntries(t, custom); n != 1 {
+		t.Errorf("expected 1 backup in the custom dir, got %d", n)
+	}
+	if _, err := os.Stat(filepath.Join(xdgHome, "sshtree", "backups")); !os.IsNotExist(err) {
+		t.Error("default backup dir should not be used when the custom one works")
+	}
+	if m.statusMessage != "" {
+		t.Errorf("expected no warning, got %q", m.statusMessage)
+	}
+}
+
+func TestBackupFallsBackWhenCustomDirMissing(t *testing.T) {
+	xdgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdgHome)
+	// Simulates an unmounted share on Linux: the mount point (the parent)
+	// exists as an empty directory, but the backup folder on the share
+	// doesn't. Also covers a cloud-sync app that isn't running.
+	mountPoint := t.TempDir()
+	custom := filepath.Join(mountPoint, "sshtree-backups")
+	t.Setenv("SSHTREE_BACKUP_DIR", custom)
+
+	m, configPath := newModelWithConfigFile(t)
+	m = editHostname(t, m, "a.example.com")
+
+	if n := countEntries(t, filepath.Join(xdgHome, "sshtree", "backups")); n != 1 {
+		t.Errorf("expected 1 backup in the default dir, got %d", n)
+	}
+	if _, err := os.Stat(custom); !os.IsNotExist(err) {
+		t.Error("a missing custom backup dir must never be created")
+	}
+	if !strings.Contains(m.statusMessage, "SSHTREE_BACKUP_DIR unavailable") {
+		t.Errorf("expected a fallback warning, got %q", m.statusMessage)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "a.example.com") {
+		t.Errorf("the edit should still be saved after falling back, got:\n%s", data)
+	}
+}
+
+func TestBackupDirExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SSHTREE_BACKUP_DIR", "~/backups")
+	if err := os.Mkdir(filepath.Join(home, "backups"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	m, _ := newModelWithConfigFile(t)
+	editHostname(t, m, "a.example.com")
+
+	if n := countEntries(t, filepath.Join(home, "backups")); n != 1 {
+		t.Errorf("expected 1 backup under $HOME/backups, got %d", n)
+	}
+}
+
+func TestDefaultBackupDirIsCreatedAutomatically(t *testing.T) {
+	// A fresh XDG_CONFIG_HOME with no sshtree/ folder in it yet.
+	xdgHome := filepath.Join(t.TempDir(), "config")
+	t.Setenv("XDG_CONFIG_HOME", xdgHome)
+	t.Setenv("SSHTREE_BACKUP_DIR", "")
+
+	m, _ := newModelWithConfigFile(t)
+	m = editHostname(t, m, "a.example.com")
+
+	if n := countEntries(t, filepath.Join(xdgHome, "sshtree", "backups")); n != 1 {
+		t.Errorf("expected the default backup dir to be created with 1 backup, got %d", n)
+	}
+	if m.statusMessage != "" {
+		t.Errorf("expected no warning, got %q", m.statusMessage)
+	}
+}
+
+func TestFailedSaveRollsBackInMemoryEdit(t *testing.T) {
+	// Make every backup location unusable: XDG_CONFIG_HOME is a plain file,
+	// so the default backup dir can't be created under it.
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", notADir)
+	t.Setenv("SSHTREE_BACKUP_DIR", "")
+
+	m, configPath := newModelWithConfigFile(t)
+	m = editHostname(t, m, "a.example.com")
+
+	if m.statusMessage == "" {
+		t.Error("expected an error message when the backup can't be made")
+	}
+	params, _ := m.cfg.HostParams("web")
+	if got := flattenValue(params["hostname"]); got != "web.example.com" {
+		t.Errorf("in-memory edit should be rolled back, hostname = %q", got)
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "a.example.com") {
+		t.Error("the config file must be unchanged when the backup fails")
 	}
 }
 

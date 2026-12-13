@@ -315,38 +315,99 @@ func (m *Model) startReachabilityCheck() tea.Cmd {
 
 // saveConfig backs up the on-disk file once per process (before the first
 // write of this run), then writes the current in-memory config back out.
-func (m *Model) saveConfig() error {
+// warning is non-empty if the backup had to fall back to the default
+// directory; the save itself still succeeded.
+func (m *Model) saveConfig() (warning string, err error) {
 	if !m.backedUp {
-		if err := backupConfig(m.configPath); err != nil {
-			return err
+		warning, err = backupConfig(m.configPath)
+		if err != nil {
+			return "", err
 		}
 		m.backedUp = true
 	}
-	return os.WriteFile(m.configPath, []byte(m.cfg.Serialize()), 0o644)
+	return warning, os.WriteFile(m.configPath, []byte(m.cfg.Serialize()), 0o644)
 }
 
-func backupConfig(path string) error {
+// backupConfig copies the on-disk config into the backup directory:
+// $SSHTREE_BACKUP_DIR if set, else defaultBackupDir. If the custom
+// directory isn't usable (missing, e.g. a cloud-sync folder whose app
+// isn't running or an unmounted share, or not writable), the backup goes
+// to the default directory instead and warning says so, so an unavailable
+// custom folder never blocks editing. Only the default directory is ever
+// created automatically.
+func backupConfig(path string) (warning string, err error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
+	name := "config-" + time.Now().Format("20060102T150405")
+
+	if custom := os.Getenv("SSHTREE_BACKUP_DIR"); custom != "" {
+		custom = expandHome(custom)
+		err := checkCustomBackupDir(custom)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(custom, name), data, 0o644)
+		}
+		if err == nil {
+			return "", nil
+		}
+		warning = fmt.Sprintf("SSHTREE_BACKUP_DIR unavailable (%v); backed up to the default folder instead", err)
+	}
+
+	dir, err := defaultBackupDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	return warning, os.WriteFile(filepath.Join(dir, name), data, 0o644)
+}
+
+// defaultBackupDir is $XDG_CONFIG_HOME/sshtree/backups, with
+// XDG_CONFIG_HOME defaulting to ~/.config.
+func defaultBackupDir() (string, error) {
 	configHome := os.Getenv("XDG_CONFIG_HOME")
 	if configHome == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return err
+			return "", err
 		}
 		configHome = filepath.Join(home, ".config")
 	}
-	dir := filepath.Join(configHome, "sshtree", "backups")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	return filepath.Join(configHome, "sshtree", "backups"), nil
+}
+
+// checkCustomBackupDir requires dir to already exist; it is never
+// created. A missing custom dir usually means its storage isn't available
+// right now: a cloud-sync app that isn't running, or an unmounted network
+// share. Creating it would put a plain local folder in that storage's
+// place, which can confuse a sync app, or, on Linux where mount points
+// are ordinary empty directories, silently fill the mount point with
+// backups that vanish from view once the share is mounted again.
+func checkCustomBackupDir(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
 		return err
 	}
-	stamp := time.Now().Format("20060102T150405")
-	return os.WriteFile(filepath.Join(dir, "config-"+stamp), data, 0o644)
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return nil
+}
+
+// expandHome expands a leading "~/", since a value quoted in a shell rc
+// file (export SSHTREE_BACKUP_DIR="~/...") reaches us unexpanded.
+func expandHome(path string) string {
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[1:])
+		}
+	}
+	return path
 }
 
 // selectedAlias returns the alias of the currently-selected row, or "" if
@@ -426,32 +487,41 @@ func (m *Model) handleHostEditDone(msg hostEditDoneMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// A rename followed by a failed update, or any failed save, must not
+	// leave a half-applied edit in memory (hidden from the list, yet
+	// written out by the next successful save), so restore this snapshot
+	// on every failure path.
+	before := m.cfg.Serialize()
+	fail := func(err error) (tea.Model, tea.Cmd) {
+		m.cfg = config.ParseString(before)
+		m.statusMessage = err.Error()
+		return m, nil
+	}
+
 	if msg.editingAlias == "" {
 		if err := m.cfg.AddHost(msg.alias, msg.directives); err != nil {
-			m.statusMessage = err.Error()
-			return m, nil
+			return fail(err)
 		}
 	} else {
 		alias := msg.editingAlias
 		existing, _ := m.cfg.HostParams(alias)
 		if msg.alias != alias {
 			if err := m.cfg.RenameHost(alias, msg.alias); err != nil {
-				m.statusMessage = err.Error()
-				return m, nil
+				return fail(err)
 			}
 			alias = msg.alias
 		}
 		set, removedKeys := diffDirectives(existing, msg.directives)
 		if err := m.cfg.UpdateHost(alias, set, removedKeys); err != nil {
-			m.statusMessage = err.Error()
-			return m, nil
+			return fail(err)
 		}
 	}
 
-	if err := m.saveConfig(); err != nil {
-		m.statusMessage = err.Error()
-		return m, nil
+	warning, err := m.saveConfig()
+	if err != nil {
+		return fail(err)
 	}
+	m.statusMessage = warning
 	m.rebuildRows()
 	return m, m.startReachabilityCheck()
 }
@@ -474,15 +544,19 @@ func (m *Model) handleConfirmDone(msg confirmDoneMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	before := m.cfg.Serialize()
 	if err := m.cfg.RemoveHost(alias); err != nil {
 		m.statusMessage = err.Error()
 		return m, nil
 	}
-	delete(m.status, alias)
-	if err := m.saveConfig(); err != nil {
+	warning, err := m.saveConfig()
+	if err != nil {
+		m.cfg = config.ParseString(before) // keep memory in step with disk
 		m.statusMessage = err.Error()
 		return m, nil
 	}
+	delete(m.status, alias)
+	m.statusMessage = warning
 	m.rebuildRows()
 	return m, nil // the removed host needs no reachability recheck
 }
