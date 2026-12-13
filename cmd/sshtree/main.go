@@ -64,6 +64,13 @@ func main() {
 		// actual terminal, not the redirected stdout.
 		lipgloss.SetDefaultRenderer(lipgloss.NewRenderer(tty))
 	}
+	// Assume a dark background instead of letting lipgloss ask the terminal
+	// (an OSC 11 query) the first time an AdaptiveColor renders — bubbles'
+	// list styles use them, so that's the directive picker. By then Bubble
+	// Tea is already reading the tty and swallows the reply, so lipgloss
+	// waits out its full 5s timeout before the picker appears. The theme
+	// itself uses only fixed, dark-oriented colors, so nothing else changes.
+	lipgloss.SetHasDarkBackground(true)
 	// Must run after the SetDefaultRenderer call above (if any) and before
 	// the first View(): see InitStyles' doc comment for why this can't just
 	// be ordinary package-level var initializers in internal/ui.

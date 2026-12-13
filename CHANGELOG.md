@@ -18,6 +18,23 @@ the `sshtui` tags up to `v0.6.0`.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
+### Added
+
+- `install.sh`: a curl-able installer that downloads the latest (or a
+  pinned, via `SSHTREE_VERSION`) release for the current OS/architecture,
+  verifies its checksum, and installs it to `~/.local/bin` (or
+  `SSHTREE_INSTALL_DIR`).
+
+### Fixed
+
+- Opening the directive picker (pressing `Enter` on a parameter's name
+  field) no longer stalls for 5+ seconds the first time. lipgloss was
+  querying the terminal's background color while Bubble Tea was already
+  reading the tty, so the reply was swallowed and the query timed out.
+  sshtree now assumes a dark background instead of asking.
+
 ## [0.1.0] - 2026-10-03
 
 ### Changed
